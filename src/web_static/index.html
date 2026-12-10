@@ -1,0 +1,467 @@
+<!DOCTYPE html>
+<html lang="ru">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>IIoT SCADA Web HMI — Пульт оператора</title>
+  <style>
+    :root {
+      --bg: #0f172a;
+      --panel: #1e293b;
+      --panel-border: #334155;
+      --text: #f8fafc;
+      --muted: #94a3b8;
+      --green: #22c55e;
+      --red: #ef4444;
+      --amber: #f59e0b;
+      --blue: #3b82f6;
+      --btn-disabled: #334155;
+    }
+    * { box-sizing: border-box; margin: 0; padding: 0; }
+    body {
+      font-family: 'Segoe UI', Roboto, Arial, sans-serif;
+      background: var(--bg);
+      color: var(--text);
+      padding: 16px;
+      line-height: 1.4;
+    }
+    .header {
+      display: flex;
+      flex-wrap: wrap;
+      justify-content: space-between;
+      align-items: center;
+      background: var(--panel);
+      border: 1px solid var(--panel-border);
+      border-radius: 10px;
+      padding: 14px 20px;
+      margin-bottom: 16px;
+      gap: 12px;
+    }
+    .title-block h1 { font-size: 1.25rem; font-weight: 700; }
+    .title-block span { font-size: 0.85rem; color: var(--muted); }
+    .status-pills { display: flex; gap: 10px; align-items: center; flex-wrap: wrap; }
+    .pill {
+      padding: 6px 12px;
+      border-radius: 999px;
+      font-size: 0.82rem;
+      font-weight: 600;
+      background: #0f172a;
+      border: 1px solid var(--panel-border);
+    }
+    .pill.ok { border-color: var(--green); color: var(--green); }
+    .pill.err { border-color: var(--red); color: var(--red); }
+    .pill.warn { border-color: var(--amber); color: var(--amber); }
+
+    .grid {
+      display: grid;
+      grid-template-columns: repeat(auto-fit, minmax(310px, 1fr));
+      gap: 16px;
+      margin-bottom: 16px;
+    }
+    .card {
+      background: var(--panel);
+      border: 1px solid var(--panel-border);
+      border-radius: 10px;
+      padding: 18px;
+    }
+    .card h2 {
+      font-size: 1rem;
+      color: var(--muted);
+      text-transform: uppercase;
+      letter-spacing: 0.05em;
+      margin-bottom: 14px;
+      border-bottom: 1px solid var(--panel-border);
+      padding-bottom: 8px;
+    }
+    .metrics {
+      display: grid;
+      grid-template-columns: 1fr 1fr;
+      gap: 12px;
+    }
+    .metric-box {
+      background: #0f172a;
+      border: 1px solid var(--panel-border);
+      border-radius: 8px;
+      padding: 12px;
+    }
+    .metric-label { font-size: 0.8rem; color: var(--muted); }
+    .metric-val { font-size: 1.45rem; font-weight: 700; margin-top: 4px; }
+
+    .state-banner {
+      text-align: center;
+      padding: 12px;
+      border-radius: 8px;
+      font-weight: 700;
+      font-size: 1.15rem;
+      margin-bottom: 14px;
+      background: #0f172a;
+      border: 1px solid var(--panel-border);
+    }
+    .state-run { background: rgba(34, 197, 94, 0.15); border-color: var(--green); color: var(--green); }
+    .state-stop { background: rgba(245, 158, 11, 0.15); border-color: var(--amber); color: var(--amber); }
+    .state-alarm { background: rgba(239, 68, 68, 0.2); border-color: var(--red); color: var(--red); }
+
+    .auth-row { display: flex; gap: 8px; margin-bottom: 12px; }
+    input[type="password"], input[type="number"] {
+      background: #0f172a;
+      border: 1px solid var(--panel-border);
+      color: var(--text);
+      padding: 10px 12px;
+      border-radius: 8px;
+      font-size: 1rem;
+      width: 100%;
+    }
+    button {
+      cursor: pointer;
+      border: none;
+      border-radius: 8px;
+      padding: 10px 14px;
+      font-size: 0.95rem;
+      font-weight: 600;
+      color: #fff;
+      transition: opacity 0.15s, transform 0.05s;
+    }
+    button:active { transform: scale(0.98); }
+    button:disabled {
+      background: var(--btn-disabled) !important;
+      color: var(--muted);
+      cursor: not-allowed;
+      opacity: 0.6;
+    }
+    .btn-blue { background: var(--blue); }
+    .btn-green { background: var(--green); color: #052e16; }
+    .btn-red { background: var(--red); }
+    .btn-amber { background: var(--amber); color: #451a03; }
+
+    .cmd-grid {
+      display: grid;
+      grid-template-columns: 1fr 1fr;
+      gap: 10px;
+      margin-bottom: 14px;
+    }
+    .cmd-full { grid-column: 1 / -1; }
+    .speed-row { display: flex; gap: 8px; align-items: center; }
+
+    .feedback-box {
+      margin-top: 12px;
+      padding: 10px 12px;
+      border-radius: 8px;
+      font-size: 0.9rem;
+      background: #0f172a;
+      border: 1px solid var(--panel-border);
+      min-height: 42px;
+    }
+    .alarm-item {
+      padding: 10px;
+      border-radius: 8px;
+      background: rgba(239, 68, 68, 0.15);
+      border: 1px solid var(--red);
+      margin-bottom: 8px;
+      font-size: 0.92rem;
+    }
+    table {
+      width: 100%;
+      border-collapse: collapse;
+      font-size: 0.86rem;
+    }
+    th, td {
+      text-align: left;
+      padding: 8px 10px;
+      border-bottom: 1px solid var(--panel-border);
+    }
+    th { color: var(--muted); font-weight: 600; }
+    .badge {
+      padding: 2px 8px;
+      border-radius: 6px;
+      font-size: 0.78rem;
+      font-weight: 700;
+    }
+    .b-SUCCESS { background: rgba(34,197,94,0.2); color: var(--green); }
+    .b-SENT { background: rgba(59,130,246,0.2); color: var(--blue); }
+    .b-REJECTED, .b-DENIED_RBAC, .b-EXPIRED, .b-PLC_ERROR { background: rgba(239,68,68,0.2); color: var(--red); }
+    .hint { font-size: 0.78rem; color: var(--muted); margin-top: 6px; }
+  </style>
+</head>
+<body>
+
+  <div class="header">
+    <div class="title-block">
+      <h1 id="lineTitle">IIoT SCADA Web HMI</h1>
+      <span>ПЛК INVT IVC1L • Реальное время (WebSocket)</span>
+    </div>
+    <div class="status-pills">
+      <span id="wsPill" class="pill err">WS: Отключен</span>
+      <span id="mqttPill" class="pill warn">MQTT: Ожидание</span>
+      <span id="clockPill" class="pill">--:--:--</span>
+    </div>
+  </div>
+
+  <div class="grid">
+    <!-- 1. Телеметрия линии -->
+    <div class="card">
+      <h2>📊 Состояние и телеметрия линии</h2>
+      <div id="stateBanner" class="state-banner">ОЖИДАНИЕ ДАННЫХ...</div>
+      <div class="metrics">
+        <div class="metric-box">
+          <div class="metric-label">Скорость конвейера</div>
+          <div class="metric-val"><span id="valSpeed">0</span> <small>бут/м</small></div>
+        </div>
+        <div class="metric-box">
+          <div class="metric-label">Температура запайки</div>
+          <div class="metric-val"><span id="valTemp">0.0</span> <small>°C</small></div>
+        </div>
+        <div class="metric-box">
+          <div class="metric-label">Выпущено за смену</div>
+          <div class="metric-val"><span id="valBottles">0</span> <small>шт.</small></div>
+        </div>
+        <div class="metric-box">
+          <div class="metric-label">Счетчик брака</div>
+          <div class="metric-val"><span id="valDefects">0</span> <small>шт.</small></div>
+        </div>
+      </div>
+    </div>
+
+    <!-- 2. Авторизация и пульт управления -->
+    <div class="card">
+      <h2>🎛 Пульт управления (RBAC)</h2>
+      <div class="auth-row">
+        <input type="password" id="pinInput" placeholder="Введите PIN (напр. 2222 или 3333)" maxlength="12" />
+        <button class="btn-blue" onclick="loginOperator()">Войти</button>
+      </div>
+      <div id="authStatus" class="hint" style="margin-bottom: 12px;">
+        Не авторизован. Тестовые PIN: 1111 (VIEWER), 2222 (OPERATOR), 3333 (ENGINEER), 9999 (ADMIN).
+      </div>
+
+      <div class="cmd-grid">
+        <button id="btnStart" class="btn-green" disabled onclick="sendCmd('LINE_START')">▶️ ПУСК ЛИНИИ</button>
+        <button id="btnStop" class="btn-red" disabled onclick="sendCmd('LINE_STOP')">⏹ СТОП ЛИНИИ</button>
+        <button id="btnReset" class="btn-amber cmd-full" disabled onclick="sendCmd('RESET_ALARM')">🔄 СБРОС АВАРИИ</button>
+      </div>
+
+      <div class="speed-row">
+        <input type="number" id="speedInput" min="20" max="180" value="120" placeholder="20..180" />
+        <button id="btnSpeed" class="btn-blue" disabled onclick="sendSpeed()">⚡ Уставка</button>
+      </div>
+
+      <div id="cmdFeedback" class="feedback-box">Готов к работе. Авторизуйтесь по PIN для управления.</div>
+    </div>
+
+    <!-- 3. Активные аварии -->
+    <div class="card">
+      <h2>🚨 Активные аварии ПЛК</h2>
+      <div id="alarmsContainer">
+        <div class="hint">Активных аварий нет.</div>
+      </div>
+    </div>
+  </div>
+
+  <!-- 4. Журнал аудита -->
+  <div class="card">
+    <h2>🛡 Журнал аудита команд управления (Audit Log)</h2>
+    <div style="overflow-x: auto;">
+      <table>
+        <thead>
+          <tr>
+            <th>Время</th>
+            <th>Оператор</th>
+            <th>Роль</th>
+            <th>Команда</th>
+            <th>Параметры</th>
+            <th>Статус</th>
+            <th>Результат ПЛК</th>
+          </tr>
+        </thead>
+        <tbody id="auditBody">
+          <tr><td colspan="7" class="hint">Загрузка журнала аудита...</td></tr>
+        </tbody>
+      </table>
+    </div>
+  </div>
+
+  <script>
+    let currentPin = "";
+    let userPermissions = [];
+    let ws = null;
+
+    function updateButtonsByRBAC() {
+      const has = (perm) => userPermissions.includes(perm);
+      document.getElementById("btnStart").disabled = !has("LINE_START");
+      document.getElementById("btnStop").disabled = !has("LINE_STOP");
+      document.getElementById("btnReset").disabled = !has("RESET_ALARM");
+      document.getElementById("btnSpeed").disabled = !has("SET_SPEED");
+    }
+
+    async function loginOperator() {
+      const pin = document.getElementById("pinInput").value.trim();
+      if (!pin) return;
+      try {
+        const res = await fetch("/api/auth/login", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ pin })
+        });
+        const data = await res.json();
+        if (!res.ok) {
+          currentPin = "";
+          userPermissions = [];
+          updateButtonsByRBAC();
+          document.getElementById("authStatus").innerHTML = `<span style="color:#ef4444">⛔ ${data.detail}</span>`;
+          return;
+        }
+        currentPin = pin;
+        userPermissions = data.permissions || [];
+        updateButtonsByRBAC();
+        document.getElementById("authStatus").innerHTML =
+          `✅ Вход выполнен: <b>${data.display_name}</b> [Роль: <b>${data.role}</b>]`;
+        setFeedback(`Оператор ${data.display_name} авторизован.`, "#22c55e");
+      } catch (err) {
+        setFeedback("Ошибка сети при входе: " + err, "#ef4444");
+      }
+    }
+
+    function setFeedback(text, color = "#f8fafc") {
+      const box = document.getElementById("cmdFeedback");
+      box.style.color = color;
+      box.textContent = text;
+    }
+
+    async function sendCmd(action, params = {}) {
+      if (!currentPin) {
+        setFeedback("Сначала введите PIN оператора!", "#f59e0b");
+        return;
+      }
+      if ((action === "LINE_START" || action === "RESET_ALARM") && !confirm(`Подтвердите выполнение: ${action}?`)) {
+        return;
+      }
+      setFeedback(`⏳ Отправка ${action} в ПЛК...`, "#94a3b8");
+      try {
+        const res = await fetch("/api/command", {
+          method: "POST",
+          headers: {
+            "Content-Type": "application/json",
+            "X-Operator-Pin": currentPin
+          },
+          body: JSON.stringify({ action, params })
+        });
+        const data = await res.json();
+        if (!res.ok) {
+          setFeedback(`⛔ Отказ (${res.status}): ${data.detail}`, "#ef4444");
+          return;
+        }
+        const ack = data.ack || {};
+        if (ack.status === "SUCCESS") {
+          setFeedback(`✅ Выполнено ПЛК: ${action} (readback=${ack.readback_value})`, "#22c55e");
+        } else {
+          setFeedback(`❌ Отклонено ПЛК [${ack.status}]: ${ack.error}`, "#ef4444");
+        }
+      } catch (err) {
+        setFeedback("Ошибка связи с сервером: " + err, "#ef4444");
+      }
+    }
+
+    function sendSpeed() {
+      const speedVal = parseInt(document.getElementById("speedInput").value, 10);
+      if (isNaN(speedVal)) {
+        setFeedback("Укажите числовое значение скорости (20..180)", "#f59e0b");
+        return;
+      }
+      sendCmd("SET_SPEED", { speed_bpm: speedVal });
+    }
+    function renderSnapshot(data) {
+      if (data.line_name) {
+        document.getElementById("lineTitle").textContent = `IIoT SCADA Web HMI — ${data.line_name}`;
+      }
+      if (data.server_time) {
+        document.getElementById("clockPill").textContent = data.server_time;
+      }
+      const mqttPill = document.getElementById("mqttPill");
+      if (data.mqtt_connected) {
+        mqttPill.textContent = "MQTT: Подключен";
+        mqttPill.className = "pill ok";
+      } else {
+        mqttPill.textContent = "MQTT: Нет связи";
+        mqttPill.className = "pill err";
+      }
+
+      const tel = data.telemetry;
+      const alarms = data.active_alarms || [];
+      const banner = document.getElementById("stateBanner");
+
+      if (tel) {
+        document.getElementById("valSpeed").textContent = Number(tel.line_speed || 0).toFixed(0);
+        document.getElementById("valTemp").textContent = Number(tel.temperature || 0).toFixed(1);
+        document.getElementById("valDefects").textContent = tel.defect_count ?? 0;
+
+        if (alarms.length > 0) {
+          banner.textContent = `🔴 АВАРИЯ ЛИНИИ (${alarms.length} акт.)`;
+          banner.className = "state-banner state-alarm";
+        } else if (tel.is_running) {
+          banner.textContent = "🟢 ЛИНИЯ В РАБОТЕ (RUN)";
+          banner.className = "state-banner state-run";
+        } else {
+          banner.textContent = "🟡 ЛИНИЯ ОСТАНОВЛЕНА (STOP)";
+          banner.className = "state-banner state-stop";
+        }
+      }
+
+      const stats = data.shift_stats || [];
+      const totalBottles = stats.reduce((acc, s) => acc + (s.total_bottles || 0), 0);
+      document.getElementById("valBottles").textContent = totalBottles;
+
+      const alarmsBox = document.getElementById("alarmsContainer");
+      if (alarms.length === 0) {
+        alarmsBox.innerHTML = `<div class="hint" style="color:#22c55e">🟢 Активных аварий нет. Оборудование в норме.</div>`;
+      } else {
+        alarmsBox.innerHTML = alarms.map(a =>
+          `<div class="alarm-item"><b>[Код ${a.alarm_code}] ${a.alarm_name}</b><br><small>Начало: ${a.start_time}</small></div>`
+        ).join("");
+      }
+
+      const auditItems = data.audit || [];
+      const tbody = document.getElementById("auditBody");
+      if (auditItems.length === 0) {
+        tbody.innerHTML = `<tr><td colspan="7" class="hint">Записей аудита пока нет.</td></tr>`;
+      } else {
+        tbody.innerHTML = auditItems.map(r => `
+          <tr>
+            <td>${(r.timestamp || "").slice(11)}</td>
+            <td>${r.actor}</td>
+            <td><b>${r.role}</b></td>
+            <td><code>${r.action}</code></td>
+            <td><code>${r.params_json || "{}"}</code></td>
+            <td><span class="badge b-${r.status}">${r.status}</span></td>
+            <td>${r.details || ""}</td>
+          </tr>
+        `).join("");
+      }
+    }
+
+    function connectWS() {
+      const proto = location.protocol === "https:" ? "wss:" : "ws:";
+      ws = new WebSocket(`${proto}//${location.host}/ws/live`);
+
+      ws.onopen = () => {
+        const pill = document.getElementById("wsPill");
+        pill.textContent = "WS: Онлайн";
+        pill.className = "pill ok";
+      };
+
+      ws.onmessage = (ev) => {
+        try {
+          const msg = JSON.parse(ev.data);
+          if (msg.type === "STATE_UPDATE") renderSnapshot(msg);
+        } catch (e) {}
+      };
+
+      ws.onclose = () => {
+        const pill = document.getElementById("wsPill");
+        pill.textContent = "WS: Переподключение...";
+        pill.className = "pill err";
+        setTimeout(connectWS, 2000);
+      };
+    }
+
+    connectWS();
+  </script>
+</body>
+</html>
