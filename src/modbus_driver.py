@@ -1,4 +1,3 @@
-import struct
 import time
 from dataclasses import dataclass
 from typing import Optional, Union
@@ -8,32 +7,9 @@ from pymodbus.client import ModbusSerialClient, ModbusTcpClient
 from pymodbus.exceptions import ModbusException
 
 from src.logger import setup_logger
+from src.plc_profile import PLCProfile, decode_register_value
 
 logger = setup_logger(name="MODBUS_DRV")
-
-# Карта управляющих регистров ПЛК INVT IVC1L (D10..D13)
-REG_HEARTBEAT = 10   # D10: Watchdog счетчик (пишет SCADA, читает ПЛК)
-REG_CMD_WORD = 11    # D11: Командное слово (пишет SCADA, ПЛК исполняет и обнуляет)
-REG_SPEED_SP = 12    # D12: Уставка скорости 20..180 бут/мин (пишет SCADA, читает ПЛК)
-REG_LINE_STATE = 13  # D13: Состояние линии: 0=STOP, 1=RUN, 2=ALARM (пишет ПЛК, читает SCADA)
-
-# Коды команд для D11 (CMD_WORD)
-CMD_NONE = 0
-CMD_START = 1
-CMD_STOP = 2
-CMD_RESET_ALARM = 4
-
-# Допустимый диапазон скорости
-MIN_SPEED_BPM = 20
-MAX_SPEED_BPM = 180
-
-ALARM_BITS: dict[int, str] = {
-    0: "Аварийный стоп (E-Stop)",
-    1: "Перегрев двигателя конвейера",
-    2: "Падение давления в магистрали розлива",
-    3: "Затор бутылок на выходе",
-    4: "Потеря связи с SCADA (Watchdog Timeout)",
-}
 
 
 @dataclass
@@ -50,30 +26,17 @@ class LineTelemetry:
 
 
 def registers_to_float(registers: list[int], word_swap: bool = True) -> float:
-    """Склеивает два 16-битных регистра обратно в FLOAT32."""
-    r0, r1 = (registers[1], registers[0]) if word_swap else (registers[0], registers[1])
-    raw_bytes = struct.pack(">HH", r0, r1)
-    return round(struct.unpack(">f", raw_bytes)[0], 2)
+    """Обратная совместимость: склеивает два 16-битных регистра в FLOAT32."""
+    return float(decode_register_value(registers, 0, "FLOAT32", word_swap=word_swap, round_digits=2))
 
 
 def registers_to_dint(registers: list[int], word_swap: bool = True) -> int:
-    """Склеивает два 16-битных регистра в 32-битное целое DINT."""
-    r0, r1 = (registers[1], registers[0]) if word_swap else (registers[0], registers[1])
-    raw_bytes = struct.pack(">HH", r0, r1)
-    return struct.unpack(">i", raw_bytes)[0]
-
-
-def decode_alarm_mask(mask: int) -> list[str]:
-    """Разбирает 16-битную маску на список активных аварий."""
-    alarms = []
-    for bit, description in ALARM_BITS.items():
-        if mask & (1 << bit):
-            alarms.append(description)
-    return alarms
+    """Обратная совместимость: склеивает два 16-битных регистра в DINT."""
+    return int(decode_register_value(registers, 0, "DINT", word_swap=word_swap))
 
 
 class BottlingPLCDriver:
-    """Отказоустойчивый Modbus TCP/RTU драйвер линии розлива с проверкой записи."""
+    """Универсальный отказоустойчивый Modbus TCP/RTU драйвер на базе JSON-профиля."""
 
     def __init__(
         self,
@@ -88,6 +51,7 @@ class BottlingPLCDriver:
         slave_id: int = 1,
         timeout: float = 2.0,
         verify_delay_sec: float = 0.025,
+        profile: Optional[PLCProfile] = None,
     ) -> None:
         self.mode = mode.upper()
         self.host = host
@@ -100,6 +64,7 @@ class BottlingPLCDriver:
         self.timeout = timeout
         self.slave_id = slave_id
         self.verify_delay_sec = verify_delay_sec
+        self.profile = profile or PLCProfile.from_file("configs/plc_profile.json")
         self._is_connected = False
 
         if self.mode == "RTU":
@@ -110,7 +75,7 @@ class BottlingPLCDriver:
         self.client: Union[ModbusTcpClient, ModbusSerialClient] = self._create_client()
 
     def _create_client(self) -> Union[ModbusTcpClient, ModbusSerialClient]:
-        """Создает свежий экземпляр клиента Modbus (критично при переподключении USB-UART в Windows)."""
+        """Создает свежий экземпляр клиента Modbus."""
         if self.mode == "RTU":
             return ModbusSerialClient(
                 port=self.serial_port,
@@ -118,7 +83,8 @@ class BottlingPLCDriver:
                 parity=self.parity,
                 stopbits=self.stopbits,
                 bytesize=self.bytesize,
-                timeout=self.timeout,
+                timeout=0.8,
+                retries=1,
             )
         return ModbusTcpClient(host=self.host, port=self.port, timeout=self.timeout)
 
@@ -132,8 +98,6 @@ class BottlingPLCDriver:
             self.close()
             self.client = self._create_client()
 
-            # Глобальный обход ошибки Win32 #31 (SetCommState) на драйвере CH340 в Windows 11
-            # Позволяет штатному self.client.connect() корректно инициализировать фреймер pymodbus
             orig_reconfigure = serial.Serial._reconfigure_port
             serial.Serial._reconfigure_port = lambda self_ser: None
             try:
@@ -144,10 +108,10 @@ class BottlingPLCDriver:
             if connected:
                 sock = getattr(self.client, "socket", None)
                 if sock is not None:
-                    time.sleep(0.15)
+                    time.sleep(0.3)
                     sock.reset_input_buffer()
                     sock.reset_output_buffer()
-                logger.info(f"Связь с ПЛК [RTU] {self.target} установлена.")
+                logger.info(f"Связь с ПЛК [RTU] {self.target} установлена (профиль: {self.profile.profile_name}).")
                 self._is_connected = True
                 return True
 
@@ -161,20 +125,7 @@ class BottlingPLCDriver:
 
         connected = self.client.connect()
         if connected and not self._is_connected:
-            logger.info(f"Связь с ПЛК [{self.mode}] {self.target} установлена.")
-            self._is_connected = True
-        elif not connected:
-            if self._is_connected:
-                logger.error(f"Потеряна связь с ПЛК [{self.mode}] {self.target}!")
-            self._is_connected = False
-        return connected
-
-        if self.client.connected:
-            return True
-
-        connected = self.client.connect()
-        if connected and not self._is_connected:
-            logger.info(f"Связь с ПЛК [{self.mode}] {self.target} установлена.")
+            logger.info(f"Связь с ПЛК [{self.mode}] {self.target} установлена (профиль: {self.profile.profile_name}).")
             self._is_connected = True
         elif not connected:
             if self._is_connected:
@@ -183,57 +134,80 @@ class BottlingPLCDriver:
         return connected
 
     def read_telemetry(self) -> Optional[LineTelemetry]:
-        """Читает блок регистров D0..D13 и возвращает структурированную телеметрию."""
+        """Читает блок регистров согласно профилю и возвращает структурированную телеметрию."""
         if not self.connect():
             return None
 
         try:
-            count = 14 if self.mode == "RTU" else 8
-            response = self.client.read_holding_registers(
-                address=0, count=count, device_id=self.slave_id
-            )
+            if self.profile.function_code == 4:
+                response = self.client.read_input_registers(
+                    address=self.profile.start_address,
+                    count=self.profile.register_count,
+                    device_id=self.slave_id,
+                )
+            else:
+                response = self.client.read_holding_registers(
+                    address=self.profile.start_address,
+                    count=self.profile.register_count,
+                    device_id=self.slave_id,
+                )
+
             if response.isError():
                 logger.warning(f"ПЛК вернул ошибку Modbus при чтении: {response}")
                 self.close()
                 return None
 
-            regs = response.registers
+            parsed = self.profile.parse_telemetry_registers(list(response.registers))
 
-            if self.mode == "RTU":
-                alarm_mask = regs[6]        # D6 <- MOV K4X0 D6 (+ бит 4 Watchdog из ПЛК)
-                heartbeat = regs[10]        # D10
-                speed_sp = regs[12]         # D12
-                line_state = regs[13]       # D13 (0=STOP, 1=RUN, 2=ALARM)
-
-                if alarm_mask != 0:
-                    line_state = 2
-
-                return LineTelemetry(
-                    status=line_state,
-                    speed_bpm=regs[2],
-                    temperature_c=registers_to_float(regs[0:2], word_swap=False),
-                    pressure_bar=3.5,
-                    bottles_count=registers_to_dint(regs[4:6], word_swap=False),
-                    alarm_mask=alarm_mask,
-                    active_alarms=decode_alarm_mask(alarm_mask),
-                    heartbeat=heartbeat,
-                    speed_setpoint=speed_sp,
-                )
-
-            alarm_mask = regs[7]
             return LineTelemetry(
-                status=regs[0],
-                speed_bpm=regs[1],
-                temperature_c=registers_to_float(regs[2:4], word_swap=False),
-                pressure_bar=registers_to_float(regs[4:6], word_swap=False),
-                bottles_count=regs[6],
-                alarm_mask=alarm_mask,
-                active_alarms=decode_alarm_mask(alarm_mask),
+                status=int(parsed.get("status", 0)),
+                speed_bpm=int(parsed.get("speed_bpm", 0)),
+                temperature_c=float(parsed.get("temperature_c", 0.0)),
+                pressure_bar=float(parsed.get("pressure_bar", 0.0)),
+                bottles_count=int(parsed.get("bottles_count", 0)),
+                alarm_mask=int(parsed.get("alarm_mask", 0)),
+                active_alarms=list(parsed.get("active_alarms", [])),
+                heartbeat=int(parsed.get("heartbeat", 0)),
+                speed_setpoint=int(parsed.get("speed_setpoint", 0)),
             )
 
-        except (ModbusException, OSError) as err:
-            logger.error(f"Сбой при чтении данных с ПЛК: {err}")
+        except (ModbusException, OSError, IndexError, ValueError) as err:
+            logger.error(f"Сбой при чтении/парсинге данных с ПЛК: {err}")
             self.close()
+            return None
+
+    def read_device_registers(
+        self,
+        slave_id: int,
+        start_address: int,
+        count: int,
+        function_code: int = 3,
+    ) -> Optional[list[int]]:
+        """
+        Универсальное чтение блока регистров для любого Slave ID на общей шине.
+        Не сбрасывает соединение при таймауте отдельного ведомого устройства.
+        """
+        if not self.connect():
+            return None
+
+        try:
+            if function_code == 4:
+                response = self.client.read_input_registers(
+                    address=start_address, count=count, device_id=slave_id
+                )
+            else:
+                response = self.client.read_holding_registers(
+                    address=start_address, count=count, device_id=slave_id
+                )
+
+            if response.isError():
+                logger.warning(f"[Slave ID={slave_id}] Ошибка ответа Modbus: {response}")
+                return None
+
+            return list(response.registers)
+
+        except (ModbusException, OSError) as err:
+            logger.warning(f"[Slave ID={slave_id}] Таймаут или сбой шины: {err}")
             return None
 
     def write_register_verified(
@@ -284,6 +258,44 @@ class BottlingPLCDriver:
             logger.error(msg)
             self.close()
             return False, msg
+
+    def send_heartbeat(self, counter: int) -> tuple[bool, str]:
+        """Обновляет Watchdog-счетчик по адресу из профиля."""
+        hb_cfg = self.profile.get_control_register("heartbeat")
+        safe_counter = (counter % 65535) + 1
+        return self.write_register_verified(
+            address=int(hb_cfg["address"]),
+            value=safe_counter,
+            allow_zero_readback=bool(hb_cfg.get("allow_zero_readback", False)),
+        )
+
+    def send_command_word(self, cmd_code: int) -> tuple[bool, str]:
+        """Отправляет командное слово по адресу из профиля."""
+        cmd_cfg = self.profile.get_control_register("command_word")
+        allowed_codes = set(cmd_cfg.get("commands", {}).values())
+        if allowed_codes and cmd_code not in allowed_codes:
+            return False, f"Неизвестный код команды CMD_WORD: {cmd_code} (допустимы: {allowed_codes})"
+        return self.write_register_verified(
+            address=int(cmd_cfg["address"]),
+            value=cmd_code,
+            allow_zero_readback=bool(cmd_cfg.get("allow_zero_readback", True)),
+        )
+
+    def set_speed_setpoint(self, speed_bpm: int) -> tuple[bool, str]:
+        """Задает уставку скорости с проверкой границ из профиля."""
+        sp_cfg = self.profile.get_control_register("speed_setpoint")
+        min_sp = int(sp_cfg.get("min", 20))
+        max_sp = int(sp_cfg.get("max", 180))
+        if not (min_sp <= speed_bpm <= max_sp):
+            return (
+                False,
+                f"Уставка скорости {speed_bpm} вне допустимого диапазона ({min_sp}..{max_sp})",
+            )
+        return self.write_register_verified(
+            address=int(sp_cfg["address"]),
+            value=speed_bpm,
+            allow_zero_readback=bool(sp_cfg.get("allow_zero_readback", False)),
+        )
 
     def write_registers_verified(
         self,
@@ -337,50 +349,6 @@ class BottlingPLCDriver:
             self.close()
             return False, msg
 
-    def send_heartbeat(self, counter: int) -> tuple[bool, str]:
-        """Обновляет Watchdog-счетчик в D10 (1..65535)."""
-        safe_counter = (counter % 65535) + 1
-        return self.write_register_verified(REG_HEARTBEAT, safe_counter, allow_zero_readback=False)
-
-    def send_command_word(self, cmd_code: int) -> tuple[bool, str]:
-        """Отправляет команду в D11 (1=START, 2=STOP, 4=RESET_ALARM)."""
-        if cmd_code not in (CMD_START, CMD_STOP, CMD_RESET_ALARM):
-            return False, f"Неизвестный код команды CMD_WORD: {cmd_code}"
-        return self.write_register_verified(REG_CMD_WORD, cmd_code, allow_zero_readback=True)
-
-    def set_speed_setpoint(self, speed_bpm: int) -> tuple[bool, str]:
-        """Задает уставку скорости в D12 с проверкой технологических границ 20..180."""
-        if not (MIN_SPEED_BPM <= speed_bpm <= MAX_SPEED_BPM):
-            return (
-                False,
-                f"Уставка скорости {speed_bpm} вне допустимого диапазона ({MIN_SPEED_BPM}..{MAX_SPEED_BPM})",
-            )
-        return self.write_register_verified(REG_SPEED_SP, speed_bpm, allow_zero_readback=False)
-
-    def read_control_registers(self) -> Optional[dict[str, int]]:
-        """Читает блок управляющих регистров D10..D13 для диагностики."""
-        if not self.connect():
-            return None
-        try:
-            resp = self.client.read_holding_registers(
-                address=REG_HEARTBEAT, count=4, device_id=self.slave_id
-            )
-            if resp.isError():
-                logger.warning(f"Ошибка чтения D10..D13: {resp}")
-                self.close()
-                return None
-            r = resp.registers
-            return {
-                "D10_heartbeat": r[0],
-                "D11_cmd_word": r[1],
-                "D12_speed_sp": r[2],
-                "D13_line_state": r[3],
-            }
-        except (ModbusException, OSError) as err:
-            logger.error(f"Сбой чтения D10..D13: {err}")
-            self.close()
-            return None
-
     def close(self) -> None:
         """Корректно закрывает соединение и сбрасывает дескриптор."""
         was_connected = self._is_connected
@@ -398,4 +366,3 @@ class BottlingPLCDriver:
         self._is_connected = False
         if was_connected:
             logger.info("Соединение с ПЛК закрыто.")
-

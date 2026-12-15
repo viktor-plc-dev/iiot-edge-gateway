@@ -1,0 +1,48 @@
+services:
+  mosquitto:
+    image: eclipse-mosquitto:2.0
+    container_name: scada-mosquitto
+    restart: unless-stopped
+    ports:
+      - "1883:1883"
+    volumes:
+      - ./docker/mosquitto/mosquitto.conf:/mosquitto/config/mosquitto.conf:ro
+      - mosquitto_data:/mosquitto/data
+    healthcheck:
+      test: ["CMD", "mosquitto_pub", "-t", "health/check", "-m", "ok"]
+      interval: 15s
+      timeout: 5s
+      retries: 3
+
+  scada-core:
+    build:
+      context: .
+      dockerfile: Dockerfile
+    container_name: scada-core
+    restart: unless-stopped
+    depends_on:
+      mosquitto:
+        condition: service_healthy
+    env_file:
+      - .env
+    environment:
+      # Внутри Docker-сети обращаемся к брокеру по имени сервиса
+      MQTT_BROKER: mosquitto
+      MQTT_PORT: 1883
+      # Для Linux-шлюза переопределяем порт на /dev/ttyUSB0 (если используется RTU)
+      PLC_SERIAL_PORT: ${LINUX_SERIAL_PORT:-/dev/ttyUSB0}
+    ports:
+      - "8000:8000"
+    volumes:
+      - ./configs:/app/configs:ro
+      - ./data:/app/data
+      - ./logs:/app/logs
+      - ./reports:/app/reports
+    # Для Linux-шлюзов: раскомментируйте блок devices при подключении физического USB-RS485
+    # devices:
+    #   - "/dev/ttyUSB0:/dev/ttyUSB0"
+    group_add:
+      - dialout
+
+volumes:
+  mosquitto_data:

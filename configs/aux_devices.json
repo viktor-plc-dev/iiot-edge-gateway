@@ -1,0 +1,31 @@
+{
+  "inter_frame_delay_sec": 0.05,
+  "devices": [
+    {
+      "device_id": "owen_mv110",
+      "name": "ОВЕН МВ110 (Модуль ввода)",
+      "enabled": true,
+      "slave_id": 2,
+      "function_code": 3,
+      "start_address": 0,
+      "register_count": 6,
+      "word_swap": false,
+      "metrics": {
+        "ch1_raw_int": {
+          "address": 1,
+          "type": "INT16",
+          "scale": 0.1,
+          "round": 1,
+          "unit": "ед."
+        },
+        "ch1_float": {
+          "address": 4,
+          "type": "FLOAT32",
+          "scale": 1.0,
+          "round": 2,
+          "unit": "ед."
+        }
+      }
+    }
+  ]
+}

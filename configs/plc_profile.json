@@ -1,0 +1,82 @@
+{
+  "profile_name": "INVT_IVC1L_Bottling_Line",
+  "description": "Профиль линии розлива на базе ПЛК INVT IVC1L (Modbus RTU)",
+  "polling": {
+    "function_code": 3,
+    "start_address": 0,
+    "register_count": 14,
+    "word_swap": false
+  },
+  "telemetry_map": {
+    "temperature_c": {
+      "address": 0,
+      "type": "FLOAT32",
+      "scale": 1.0,
+      "round": 2
+    },
+    "speed_bpm": {
+      "address": 2,
+      "type": "UINT16",
+      "scale": 1.0
+    },
+    "bottles_count": {
+      "address": 4,
+      "type": "DINT",
+      "scale": 1.0
+    },
+    "alarm_mask": {
+      "address": 6,
+      "type": "UINT16"
+    },
+    "heartbeat": {
+      "address": 10,
+      "type": "UINT16"
+    },
+    "speed_setpoint": {
+      "address": 12,
+      "type": "UINT16"
+    },
+    "status": {
+      "address": 13,
+      "type": "UINT16"
+    },
+    "pressure_bar": {
+      "default": 3.5
+    }
+  },
+  "control_registers": {
+    "heartbeat": {
+      "address": 10,
+      "allow_zero_readback": false
+    },
+    "command_word": {
+      "address": 11,
+      "allow_zero_readback": true,
+      "commands": {
+        "LINE_START": 1,
+        "LINE_STOP": 2,
+        "RESET_ALARM": 4
+      }
+    },
+    "speed_setpoint": {
+      "address": 12,
+      "allow_zero_readback": false,
+      "min": 20,
+      "max": 180
+    },
+    "line_state": {
+      "address": 13
+    }
+  },
+  "alarms": {
+    "force_alarm_state_on_nonzero": true,
+    "alarm_state_code": 2,
+    "bits": {
+      "0": "Аварийный стоп (E-Stop)",
+      "1": "Перегрев двигателя конвейера",
+      "2": "Падение давления в магистрали розлива",
+      "3": "Затор бутылок на выходе",
+      "4": "Потеря связи с SCADA (Watchdog Timeout)"
+    }
+  }
+}

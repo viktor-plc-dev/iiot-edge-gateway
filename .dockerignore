@@ -1,0 +1,14 @@
+venv/
+.venv/
+__pycache__/
+*.py[cod]
+*$py.class
+.git/
+.gitignore
+.env
+data/*.db
+data/*.db-wal
+data/*.db-shm
+logs/*.log
+reports/*.xlsx
+tests/

@@ -1,6 +1,9 @@
 import threading
+from src.plc_profile import PLCProfile
 from dataclasses import asdict
 from typing import Any
+import time
+from src.plc_profile import AuxDevicesManager, PLCProfile
 
 from src.command_contract import (
     ACTION_TO_CMD_CODE,
@@ -27,6 +30,12 @@ class PLCNodeService:
         self.modbus_lock = threading.Lock()
         self.stop_event = threading.Event()
 
+        self.profile = PLCProfile.from_file(self.config.plc_profile_path)
+        self.aux_manager = AuxDevicesManager.from_file("configs/aux_devices.json")
+        if self.aux_manager.devices:
+            names = [f"{d['name']} (ID={d['slave_id']})" for d in self.aux_manager.devices]
+            logger.info(f"На шине настроены доп. устройства: {', '.join(names)}")
+
         self.plc = BottlingPLCDriver(
             mode=self.config.plc_mode,
             host=self.config.plc_host,
@@ -37,6 +46,7 @@ class PLCNodeService:
             stopbits=self.config.plc_stopbits,
             bytesize=self.config.plc_bytesize,
             slave_id=self.config.plc_slave_id,
+            profile=self.profile,
         )
         self.bus = IndustrialMQTTClient(
             client_id="plc_line1_driver",
@@ -192,6 +202,50 @@ class PLCNodeService:
                 self.bus.publish_json("plc/link", {"plc_connected": False}, qos=1, retain=True)
                 self._last_link_state = False
 
+    def _poll_aux_devices(self) -> None:
+        """Последовательно опрашивает дополнительные Slave ID на общей шине через единый Lock."""
+        if not self.aux_manager.devices:
+            return
+
+        aux_snapshot: dict[str, Any] = {}
+
+        for dev in self.aux_manager.devices:
+            # Межкадровая пауза RS-485 перед запросом к следующему устройству
+            time.sleep(self.aux_manager.inter_frame_delay_sec)
+
+            dev_id = str(dev["device_id"])
+            slave_id = int(dev["slave_id"])
+            start_addr = int(dev.get("start_address", 0))
+            reg_count = int(dev.get("register_count", 8))
+            func_code = int(dev.get("function_code", 3))
+
+            with self.modbus_lock:
+                regs = self.plc.read_device_registers(
+                    slave_id=slave_id,
+                    start_address=start_addr,
+                    count=reg_count,
+                    function_code=func_code,
+                )
+
+            if regs is not None:
+                metrics = self.aux_manager.parse_device_registers(dev, regs)
+                aux_snapshot[dev_id] = {
+                    "name": dev.get("name", dev_id),
+                    "slave_id": slave_id,
+                    "online": True,
+                    "metrics": metrics,
+                }
+                logger.info(f"[{dev.get('name', dev_id)} | ID={slave_id}] OK: {metrics}")
+            else:
+                aux_snapshot[dev_id] = {
+                    "name": dev.get("name", dev_id),
+                    "slave_id": slave_id,
+                    "online": False,
+                    "metrics": {},
+                }
+
+        self.bus.publish_json("plc/aux", aux_snapshot, qos=0, retain=True)
+
     def run(self) -> None:
         """Запускает MQTT-подписки, поток Heartbeat и основной цикл опроса ПЛК."""
         self.bus.subscribe(TOPIC_PLC_CMD, self._on_mqtt_command)
@@ -201,6 +255,7 @@ class PLCNodeService:
         try:
             while not self.stop_event.is_set():
                 self._poll_telemetry_once()
+                self._poll_aux_devices()
                 self.stop_event.wait(self.config.poll_interval_sec)
         except KeyboardInterrupt:
             logger.info("Получен сигнал остановки узла ПЛК (Ctrl+C)...")

@@ -4,6 +4,10 @@
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
   <title>IIoT SCADA Web HMI — Пульт оператора</title>
+  <head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>IIoT SCADA Web HMI — Пульт оператора</title>
   <style>
     :root {
       --bg: #0f172a;
@@ -190,6 +194,11 @@
       <span>ПЛК INVT IVC1L • Реальное время (WebSocket)</span>
     </div>
     <div class="status-pills">
+
+      <button class="btn-green" style="padding: 6px 12px; font-size: 0.82rem;" onclick="downloadExcelReport()">
+        📥 Excel-отчёт (смена)
+      </button>
+
       <span id="wsPill" class="pill err">WS: Отключен</span>
       <span id="mqttPill" class="pill warn">MQTT: Ожидание</span>
       <span id="clockPill" class="pill">--:--:--</span>
@@ -252,7 +261,29 @@
       <div id="alarmsContainer">
         <div class="hint">Активных аварий нет.</div>
       </div>
+      <h2 style="margin-top: 18px;">🔌 Модули расширения (RS-485)</h2>
+      <div id="auxContainer">
+        <div class="hint">Дополнительные устройства не подключены.</div>
+      </div>
+
     </div>
+  </div>
+
+  <div class="card" style="margin-bottom: 16px;">
+    <div style="display: flex; justify-content: space-between; align-items: center; flex-wrap: wrap; gap: 10px; border-bottom: 1px solid var(--panel-border); padding-bottom: 10px; margin-bottom: 14px;">
+      <h2 style="border: none; margin: 0; padding: 0;">📈 Исторические тренды и простои линии</h2>
+      <div style="display: flex; gap: 6px; align-items: center;">
+        <span class="hint" style="margin: 0 6px 0 0;">Период:</span>
+        <button class="btn-blue period-btn" data-hours="1" style="padding: 5px 10px; font-size: 0.82rem; opacity: 0.65;" onclick="loadHistory(1)">1 ч</button>
+        <button class="btn-blue period-btn" data-hours="8" style="padding: 5px 10px; font-size: 0.82rem;" onclick="loadHistory(8)">8 ч (смена)</button>
+        <button class="btn-blue period-btn" data-hours="24" style="padding: 5px 10px; font-size: 0.82rem; opacity: 0.65;" onclick="loadHistory(24)">24 ч</button>
+        <button class="btn-amber" style="padding: 5px 10px; font-size: 0.82rem; margin-left: 6px;" onclick="loadHistory(currentHistoryHours)">🔄</button>
+      </div>
+    </div>
+    <div style="position: relative; height: 280px; width: 100%;">
+      <canvas id="historyChart"></canvas>
+    </div>
+    <div id="historySummary" class="hint" style="margin-top: 10px;">Загрузка исторических данных...</div>
   </div>
 
   <!-- 4. Журнал аудита -->
@@ -417,6 +448,29 @@
         ).join("");
       }
 
+      const auxBox = document.getElementById("auxContainer");
+      const auxData = data.aux_devices || {};
+      const auxDevices = Object.values(auxData).filter(
+        dev => dev && typeof dev === "object" && "slave_id" in dev
+      );
+
+      if (auxDevices.length === 0) {
+        auxBox.innerHTML = `<div class="hint">Дополнительные устройства не подключены.</div>`;
+      } else {
+        auxBox.innerHTML = auxDevices.map(dev => {
+          const statusDot = dev.online ? "🟢" : "🔴";
+          const metricsHtml = dev.online
+            ? Object.entries(dev.metrics || {}).map(([mKey, mObj]) =>
+                `<div>${mKey}: <b>${mObj.value}</b> ${mObj.unit || ""}</div>`
+              ).join("")
+            : `<div style="color:#ef4444">Нет ответа по шине RS-485</div>`;
+          return `<div class="metric-box" style="margin-bottom:8px;">
+            <div class="metric-label">${statusDot} ${dev.name} (Slave ID=${dev.slave_id})</div>
+            <div style="font-size:0.9rem; margin-top:4px;">${metricsHtml}</div>
+          </div>`;
+        }).join("");
+      }
+
       const auditItems = data.audit || [];
       const tbody = document.getElementById("auditBody");
       if (auditItems.length === 0) {
@@ -460,6 +514,157 @@
         setTimeout(connectWS, 2000);
       };
     }
+
+    // === ВСТАВИТЬ ЭТОТ КОД ПЕРЕД connectWS(); ===
+    let historyChart = null;
+    let currentHistoryHours = 8;
+
+    function downloadExcelReport() {
+      window.location.href = `/api/report/download?hours=${currentHistoryHours}`;
+    }
+
+    async function loadHistory(hours = 8) {
+      currentHistoryHours = hours;
+      document.querySelectorAll(".period-btn").forEach(btn => {
+        btn.style.opacity = Number(btn.dataset.hours) === hours ? "1.0" : "0.6";
+      });
+
+      const summaryEl = document.getElementById("historySummary");
+      try {
+        const res = await fetch(`/api/history?hours=${hours}`);
+        if (!res.ok) throw new Error(`HTTP ${res.status}`);
+        const data = await res.json();
+        const points = data.points || [];
+
+        drawOfflineChart(points);
+
+        const topReason = (data.downtime_reasons && data.downtime_reasons[0])
+          ? ` | Главная причина простоев сегодня: ${data.downtime_reasons[0].alarm_name} (${data.downtime_reasons[0].total_sec} сек.)`
+          : "";
+        summaryEl.textContent = `Отображено ${points.length} точек за последние ${hours} ч.${topReason}`;
+      } catch (err) {
+        summaryEl.textContent = `Ошибка загрузки истории: ${err}`;
+      }
+    }
+
+    function drawOfflineChart(points) {
+      const canvas = document.getElementById("historyChart");
+      const parent = canvas.parentElement;
+      const dpr = window.devicePixelRatio || 1;
+      const w = parent.clientWidth || 800;
+      const h = parent.clientHeight || 280;
+
+      canvas.width = w * dpr;
+      canvas.height = h * dpr;
+      const ctx = canvas.getContext("2d");
+      ctx.scale(dpr, dpr);
+
+      const pad = { top: 28, right: 48, bottom: 28, left: 48 };
+      const plotW = w - pad.left - pad.right;
+      const plotH = h - pad.top - pad.bottom;
+
+      ctx.clearRect(0, 0, w, h);
+
+      // Сетка и подписи осей
+      ctx.strokeStyle = "rgba(51, 65, 85, 0.5)";
+      ctx.lineWidth = 1;
+      ctx.font = "11px Segoe UI, Arial";
+      for (let i = 0; i <= 4; i++) {
+        const y = pad.top + (plotH / 4) * i;
+        ctx.beginPath();
+        ctx.moveTo(pad.left, y);
+        ctx.lineTo(pad.left + plotW, y);
+        ctx.stroke();
+
+        // Левая ось: Скорость (0..200)
+        ctx.fillStyle = "#3b82f6";
+        ctx.textAlign = "right";
+        ctx.fillText(String(200 - i * 50), pad.left - 6, y + 4);
+
+        // Правая ось: Температура (0..100 °C)
+        ctx.fillStyle = "#f59e0b";
+        ctx.textAlign = "left";
+        ctx.fillText(String(100 - i * 25) + "°", pad.left + plotW + 6, y + 4);
+      }
+
+      // Легенда сверху
+      ctx.textAlign = "left";
+      ctx.fillStyle = "#3b82f6";
+      ctx.fillRect(pad.left, 8, 12, 10);
+      ctx.fillStyle = "#f8fafc";
+      ctx.fillText("Скорость (бут/мин)", pad.left + 16, 17);
+
+      ctx.fillStyle = "#f59e0b";
+      ctx.fillRect(pad.left + 145, 8, 12, 10);
+      ctx.fillStyle = "#f8fafc";
+      ctx.fillText("Температура (°C)", pad.left + 161, 17);
+
+      ctx.fillStyle = "rgba(239, 68, 68, 0.45)";
+      ctx.fillRect(pad.left + 280, 8, 12, 10);
+      ctx.fillStyle = "#f8fafc";
+      ctx.fillText("Простой (STOP/ALARM)", pad.left + 296, 17);
+
+      if (!points || points.length === 0) {
+        ctx.fillStyle = "#94a3b8";
+        ctx.textAlign = "center";
+        ctx.font = "14px Segoe UI, Arial";
+        ctx.fillText("Нет данных телеметрии за выбранный период", pad.left + plotW / 2, pad.top + plotH / 2);
+        return;
+      }
+
+      const stepX = points.length > 1 ? plotW / (points.length - 1) : plotW;
+
+      // Красные зоны простоев
+      points.forEach((p, idx) => {
+        if (p.is_running === 0) {
+          const x = pad.left + idx * stepX;
+          ctx.fillStyle = "rgba(239, 68, 68, 0.22)";
+          ctx.fillRect(x, pad.top, Math.max(stepX, 3), plotH);
+        }
+      });
+
+      // Линия скорости (0..200)
+      ctx.strokeStyle = "#3b82f6";
+      ctx.lineWidth = 2;
+      ctx.beginPath();
+      points.forEach((p, idx) => {
+        const x = pad.left + idx * stepX;
+        const val = Math.max(0, Math.min(200, Number(p.line_speed || 0)));
+        const y = pad.top + plotH - (val / 200) * plotH;
+        if (idx === 0) ctx.moveTo(x, y);
+        else ctx.lineTo(x, y);
+      });
+      ctx.stroke();
+
+      // Линия температуры (0..100)
+      ctx.strokeStyle = "#f59e0b";
+      ctx.lineWidth = 2;
+      ctx.beginPath();
+      points.forEach((p, idx) => {
+        const x = pad.left + idx * stepX;
+        const val = Math.max(0, Math.min(100, Number(p.temperature || 0)));
+        const y = pad.top + plotH - (val / 100) * plotH;
+        if (idx === 0) ctx.moveTo(x, y);
+        else ctx.lineTo(x, y);
+      });
+      ctx.stroke();
+
+      // Временные метки по оси X
+      ctx.fillStyle = "#94a3b8";
+      ctx.textAlign = "center";
+      const labelStep = Math.max(1, Math.floor(points.length / 8));
+      points.forEach((p, idx) => {
+        if (idx % labelStep === 0 || idx === points.length - 1) {
+          const x = pad.left + idx * stepX;
+          const timeStr = (p.timestamp || "").slice(11, 16);
+          ctx.fillText(timeStr, x, pad.top + plotH + 18);
+        }
+      });
+    }
+
+    loadHistory(8);
+    setInterval(() => loadHistory(currentHistoryHours), 60000);
+    // === КОНЕЦ ВСТАВКИ ===
 
     connectWS();
   </script>
