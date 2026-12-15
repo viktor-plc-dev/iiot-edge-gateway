@@ -18,6 +18,7 @@ class AppConfig:
     plc_stopbits: int
     plc_bytesize: int
     plc_slave_id: int
+    plc_profile_path: str
     poll_interval_sec: float
     mqtt_broker: str
     mqtt_port: int
@@ -27,6 +28,8 @@ class AppConfig:
     tg_admin_chat_id: int
     tg_alarm_cooldown_sec: int
     tg_proxy_url: str
+    integration_api_key: str
+    erp_webhook_url: str
 
 
 def load_config() -> AppConfig:
@@ -49,6 +52,7 @@ def load_config() -> AppConfig:
         plc_stopbits=int(os.getenv("PLC_STOPBITS", "1")),
         plc_bytesize=int(os.getenv("PLC_BYTESIZE", "8")),
         plc_slave_id=int(os.getenv("PLC_SLAVE_ID", "1")),
+        plc_profile_path=os.getenv("PLC_PROFILE_PATH", "configs/plc_profile.json").strip(),
         poll_interval_sec=float(os.getenv("POLL_INTERVAL_SEC", "1.0")),
         mqtt_broker=os.getenv("MQTT_BROKER", "127.0.0.1"),
         mqtt_port=int(os.getenv("MQTT_PORT", "1883")),
@@ -58,4 +62,6 @@ def load_config() -> AppConfig:
         tg_admin_chat_id=int(os.getenv("TG_ADMIN_CHAT_ID", "0")),
         tg_alarm_cooldown_sec=int(os.getenv("TG_ALARM_COOLDOWN_SEC", "300")),
         tg_proxy_url=os.getenv("TG_PROXY_URL", "").strip(),
+        integration_api_key=os.getenv("INTEGRATION_API_KEY", "").strip(),
+        erp_webhook_url=os.getenv("ERP_WEBHOOK_URL", "").strip(),
     )

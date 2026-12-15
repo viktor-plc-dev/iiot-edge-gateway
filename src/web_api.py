@@ -1,15 +1,17 @@
 import asyncio
+import hmac
 import json
 from contextlib import asynccontextmanager
 from datetime import datetime
 from pathlib import Path
 from typing import Any, Dict, List, Optional
 
-from fastapi import FastAPI, Header, HTTPException, Query, WebSocket, WebSocketDisconnect
+from fastapi import Depends, FastAPI, Header, HTTPException, Query, WebSocket, WebSocketDisconnect
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import FileResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field
+from report_generator import generate_shift_report
 
 from src.command_contract import (
     ALLOWED_ACTIONS,
@@ -38,6 +40,7 @@ mqtt_bus = IndustrialMQTTClient(
 
 pending_acks: Dict[str, asyncio.Future] = {}
 api_loop: Optional[asyncio.AbstractEventLoop] = None
+latest_aux_devices: Dict[str, Any] = {}
 
 DEFAULT_PIN_USERS = [
     ("pin:1111", "Наблюдатель смены", "VIEWER"),
@@ -98,6 +101,7 @@ def _build_live_snapshot() -> dict[str, Any]:
         "mqtt_connected": mqtt_bus.client.is_connected(),
         "telemetry": db.get_latest_telemetry(),
         "active_alarms": db.get_active_alarms(),
+        "aux_devices": latest_aux_devices,
         "shift_stats": db.get_shift_stats(today),
         "audit": db.get_recent_audit(limit=12),
     }
@@ -113,6 +117,11 @@ async def _ws_broadcast_loop() -> None:
         except Exception as exc:
             logger.error(f"[WS] Ошибка рассылки состояния: {exc}")
         await asyncio.sleep(1.0)
+
+
+def _on_mqtt_aux(topic: str, payload: dict[str, Any]) -> None:
+    global latest_aux_devices
+    latest_aux_devices = payload
 
 
 def _on_mqtt_ack(topic: str, payload: dict[str, Any]) -> None:
@@ -134,7 +143,9 @@ async def lifespan(app: FastAPI):
     _seed_default_pins()
     api_loop = asyncio.get_running_loop()
     mqtt_bus.subscribe(TOPIC_PLC_ACK, _on_mqtt_ack)
+    mqtt_bus.subscribe("plc/aux", _on_mqtt_aux)
     mqtt_bus.connect()
+
     ws_task = asyncio.create_task(_ws_broadcast_loop())
     logger.info(f"Web HMI + WebSocket сервер запущен для линии: {cfg.line_name}")
     yield
@@ -303,6 +314,142 @@ async def send_plc_command(
         "ack": ack,
     }
 
+@app.get("/api/history")
+async def get_telemetry_history(
+    hours: int = Query(default=8, ge=1, le=72),
+) -> dict[str, Any]:
+    """Возвращает агрегированные тренды скорости, температуры и простоев за N часов."""
+    points = await asyncio.to_thread(db.get_telemetry_history, hours, 240)
+    today = datetime.now().strftime("%Y-%m-%d")
+    downtime_reasons = await asyncio.to_thread(db.get_downtime_by_reason, today)
+
+    return {
+        "hours": hours,
+        "points_count": len(points),
+        "points": points,
+        "downtime_reasons": downtime_reasons,
+    }
+
+
+@app.get("/api/report/download")
+async def download_excel_report(
+    hours: int = Query(default=12, ge=1, le=168),
+):
+    """Генерирует и отдаёт Excel-отчёт за указанное количество часов."""
+    try:
+        report_path = await asyncio.to_thread(
+            generate_shift_report, db_path=cfg.db_path, hours=hours
+        )
+    except Exception as exc:
+        logger.error(f"Ошибка генерации Excel-отчёта: {exc}", exc_info=True)
+        raise HTTPException(status_code=500, detail=f"Не удалось сформировать отчёт: {exc}")
+
+    if not report_path.exists():
+        raise HTTPException(status_code=404, detail="Файл отчёта не был создан")
+
+    return FileResponse(
+        path=report_path,
+        filename=report_path.name,
+        media_type="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+    )
+
+# -------------------------------------------------------------------------
+# Шлюз интеграции с 1С / ERP / МойСклад (REST API + Webhook)
+# -------------------------------------------------------------------------
+
+
+def verify_integration_api_key(
+    x_api_key: Optional[str] = Header(default=None, alias="X-API-Key"),
+) -> str:
+    """Проверяет заголовок X-API-Key для внешних учётных систем (1С, ERP)."""
+    expected_key = cfg.integration_api_key
+    if not expected_key:
+        raise HTTPException(
+            status_code=503,
+            detail="Интеграционный API отключен: в .env не задан INTEGRATION_API_KEY",
+        )
+    if not x_api_key or not hmac.compare_digest(x_api_key.strip(), expected_key):
+        logger.warning("[INTEGRATION] Попытка неавторизованного доступа к ERP API (неверный X-API-Key)")
+        raise HTTPException(status_code=401, detail="Недействительный или отсутствующий заголовок X-API-Key")
+    return x_api_key
+
+
+def _send_webhook_sync(url: str, payload: dict[str, Any]) -> tuple[int, str]:
+    """Отправляет JSON-пакет во внешний ERP/1С HTTP-сервис."""
+    data = json.dumps(payload, ensure_ascii=False).encode("utf-8")
+    req = urllib.request.Request(
+        url,
+        data=data,
+        headers={
+            "Content-Type": "application/json; charset=utf-8",
+            "X-API-Key": cfg.integration_api_key,
+            "User-Agent": "IIoT-Edge-Gateway/1.1",
+        },
+        method="POST",
+    )
+    with urllib.request.urlopen(req, timeout=8.0) as resp:
+        body = resp.read().decode("utf-8", errors="replace")
+        return resp.status, body[:300]
+
+
+@app.get("/api/integration/shift-summary", dependencies=[Depends(verify_integration_api_key)])
+async def get_integration_shift_summary(
+    date: Optional[str] = Query(
+        default=None,
+        description="Дата смены в формате YYYY-MM-DD (по умолчанию — текущая дата)",
+        pattern=r"^\d{4}-\d{2}-\d{2}$",
+    ),
+    shift: Optional[str] = Query(
+        default=None,
+        description="Фильтр по названию смены (например: Смена 1 (День))",
+    ),
+) -> dict[str, Any]:
+    """Возвращает агрегированную сводку выработки, брака и простоев для 1С / ERP."""
+    target_date = date or datetime.now().strftime("%Y-%m-%d")
+    erp_data = await asyncio.to_thread(db.get_erp_shift_summary, target_date, shift)
+
+    logger.info(f"[INTEGRATION] Выгрузка сменной сводки в ERP за {target_date} (shift={shift or 'ALL'})")
+    return {
+        "status": "ok",
+        "line_name": cfg.line_name,
+        "generated_at": datetime.now().isoformat(timespec="seconds"),
+        **erp_data,
+    }
+
+
+@app.post("/api/integration/push-webhook", dependencies=[Depends(verify_integration_api_key)])
+async def push_shift_summary_webhook(
+    date: Optional[str] = Query(default=None, pattern=r"^\d{4}-\d{2}-\d{2}$"),
+    shift: Optional[str] = Query(default=None),
+) -> dict[str, Any]:
+    """Принудительно отправляет сменную сводку на ERP_WEBHOOK_URL из .env."""
+    if not cfg.erp_webhook_url:
+        raise HTTPException(status_code=400, detail="В .env не задан ERP_WEBHOOK_URL")
+
+    target_date = date or datetime.now().strftime("%Y-%m-%d")
+    erp_data = await asyncio.to_thread(db.get_erp_shift_summary, target_date, shift)
+    payload = {
+        "event": "SHIFT_SUMMARY",
+        "line_name": cfg.line_name,
+        "generated_at": datetime.now().isoformat(timespec="seconds"),
+        **erp_data,
+    }
+
+    try:
+        http_status, resp_preview = await asyncio.to_thread(
+            _send_webhook_sync, cfg.erp_webhook_url, payload
+        )
+    except Exception as exc:
+        logger.error(f"[INTEGRATION] Ошибка отправки Webhook на {cfg.erp_webhook_url}: {exc}")
+        raise HTTPException(status_code=502, detail=f"Ошибка доставки Webhook: {exc}")
+
+    logger.info(f"[INTEGRATION] Webhook успешно доставлен ({http_status}) на {cfg.erp_webhook_url}")
+    return {
+        "status": "delivered",
+        "webhook_url": cfg.erp_webhook_url,
+        "remote_http_status": http_status,
+        "remote_response_preview": resp_preview,
+    }
 
 if __name__ == "__main__":
     import uvicorn

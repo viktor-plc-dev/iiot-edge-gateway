@@ -337,6 +337,75 @@ class DatabaseManager:
             ).fetchone()
             return dict(row) if row else {}
 
+    def get_erp_shift_summary(
+        self, shift_date: str, shift_name: Optional[str] = None
+    ) -> dict[str, Any]:
+        """Формирует сводку выработки, брака и простоев для выгрузки в 1С / ERP."""
+        shifts = self.get_shift_stats(shift_date=shift_date, shift_name=shift_name)
+        telemetry_avg = self.get_telemetry_summary(shift_date=shift_date)
+        downtime_reasons = self.get_downtime_by_reason(shift_date=shift_date)
+
+        total_produced = sum(int(s.get("total_bottles") or 0) for s in shifts)
+        defect_units = sum(int(s.get("defect_bottles") or 0) for s in shifts)
+        good_units = max(0, total_produced - defect_units)
+        downtime_sec = round(sum(float(s.get("total_downtime_sec") or 0.0) for s in shifts), 2)
+        defect_rate_pct = round((defect_units / total_produced) * 100, 2) if total_produced > 0 else 0.0
+
+        return {
+            "shift_date": shift_date,
+            "shift_filter": shift_name or "ALL",
+            "summary": {
+                "produced_total": total_produced,
+                "good_units": good_units,
+                "defect_units": defect_units,
+                "defect_rate_pct": defect_rate_pct,
+                "downtime_sec": downtime_sec,
+                "downtime_min": round(downtime_sec / 60.0, 1),
+            },
+            "telemetry_avg": {
+                "avg_speed_bpm": telemetry_avg.get("avg_speed") or 0.0,
+                "max_temperature_c": telemetry_avg.get("max_temp") or 0.0,
+                "avg_bottle_weight_g": telemetry_avg.get("avg_weight") or 0.0,
+            },
+            "shifts_breakdown": [
+                {
+                    "shift_name": s["shift_name"],
+                    "produced_total": int(s.get("total_bottles") or 0),
+                    "good_units": max(0, int(s.get("total_bottles") or 0) - int(s.get("defect_bottles") or 0)),
+                    "defect_units": int(s.get("defect_bottles") or 0),
+                    "downtime_sec": float(s.get("total_downtime_sec") or 0.0),
+                }
+                for s in shifts
+            ],
+            "downtime_reasons": downtime_reasons,
+        }
+
+    def get_telemetry_history(self, hours: int = 8, max_points: int = 240) -> list[dict[str, Any]]:
+        """
+        Возвращает агрегированную историю телеметрии за последние N часов
+        с даунсэмплингом до max_points точек для плавной отрисовки графиков.
+        """
+        cutoff_iso = (datetime.now() - timedelta(hours=hours)).isoformat(timespec="seconds")
+        bucket_sec = max(1, int((hours * 3600) / max_points))
+
+        with self._get_connection() as conn:
+            rows = conn.execute(
+                """
+                SELECT 
+                    MIN(timestamp) AS timestamp,
+                    ROUND(AVG(line_speed), 1) AS line_speed,
+                    ROUND(AVG(temperature), 2) AS temperature,
+                    MIN(is_running) AS is_running,
+                    MAX(defect_count) AS defect_count
+                FROM telemetry
+                WHERE timestamp >= ?
+                GROUP BY CAST(strftime('%s', timestamp) / ? AS INTEGER)
+                ORDER BY timestamp ASC
+                """,
+                (cutoff_iso, bucket_sec),
+            ).fetchall()
+            return [dict(row) for row in rows]
+
     def cleanup_old_telemetry(self, days_to_keep: int = 30) -> int:
         """Удаляет старую посекундную телеметрию старше N дней (журнал аварий и смен сохраняется)."""
         cutoff_iso = (datetime.now() - timedelta(days=days_to_keep)).isoformat(timespec="seconds")
